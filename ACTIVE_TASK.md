@@ -1,146 +1,71 @@
 # ACTIVE TASK
 
-**v0.1-F4 — One-click Full Chat Copy**
+**v0.1-F5 — Question File Re-download and Reset**
 
-Цель этапа — копировать всю доступную переписку Pravoved private chat одной кнопкой,
-без ручного выделения текста и прокрутки истории.
+Цель — обеспечить повторное скачивание клиентских вложений на странице вопроса
+(в том числе вложений «Уточнение от клиента») после первой загрузки и после
+повторного открытия страницы.
 
-Работает только на:
+## Причина
 
-`https://pravoved.ru/private/chat/<chat_id>/`
+Кнопка скачивания в UI вопроса показывалась только при ненулевом
+`caseData.clientAttachments`. Если при повторном извлечении парсер
+возвращал 0 файлов, кнопка исчезала. В отличие от чата, на странице вопроса
+отдельного устойчивого списка файлов/отметок «скачано» не было.
+
+## Реализация
+
+- `src/storage/question-files.js` — минимальная локальная запись по
+  `pravoved.question.files.<questionId>`:
+  - whitelist вложений `{name,url,type}`, только HTTPS Pravoved `/upload/<id>/`;
+  - `lastDownloadedAt`, если запуск скачивания был успешным;
+  - merge с ранее найденными вложениями, а не замена пустым списком.
+- `src/content.js` — объединение структурного источника, клиентской части
+  DOM и предыдущей локальной записи.
+- `src/extractor/next-data.js` — файлы из явно обозначенных
+  клиентских уточнений самого вопроса в дополнение к исходному вопросу
+  и клиентским репликам в ветках ответов.
+- `src/extractor/attachments.js` — для question-header DOM fallback
+  ссылки ограничиваются частью до первого профиля юриста.
+- `src/ui/panel.js` — постоянная кнопка «Скачать»/«Скачать снова» при
+  наличии списка файлов; справа маленький `↺` для сброса отметки.
 
 ## UX
 
-В нижней панели чата рядом с файловым контролом:
+До первой загрузки:
+- `Скачать файл клиента`, если один файл;
+- `Скачать ZIP (N)`, если несколько.
 
-`Скопировать чат`
+После успешного запуска:
+- `Скачать файл снова`;
+- `Скачать снова ZIP (N)`;
+- `↺` сбрасывает отметку, не удаляя список найденных файлов.
 
-Во время работы:
+Если при повторном открытии страницы живой источник временно пуст,
+ранее найденные валидные ссылки остаются доступны по ID вопроса.
 
-- `догружаю историю: N`;
-- `готовлю текст…`;
-- после успеха: `чат скопирован: N сообщений`.
+## Границы
 
-Кнопка доступна независимо от наличия новых файлов.
+- ZIP/скачивание только по явному нажатию;
+- не сохранять содержимое файлов и полные Redux/Next.js данные;
+- отдельный namespace от чата и статусов SKIP/ANSWER/LEAD;
+- URL только хост Pravoved + путь /upload/<id>/;
+- не включать файлы юристов в клиентский download set.
 
-## Loading older messages
+## Browser acceptance
 
-Перед копированием extension пытается автоматически догрузить ранние сообщения:
+Тестовая карточка: `https://pravoved.ru/question/4780060/`.
 
-1. находит scroll-container ленты `.dialog__items-inner`;
-2. программно поднимается к началу;
-3. ждёт появления дополнительных `.dialog-message`;
-4. повторяет до стабилизации количества либо до bounded limit;
-5. восстанавливает прежнюю позицию относительно низа чата.
+Проверить:
+- исходные файлы + изображения из «Уточнение от клиента» видны в счётчике;
+- после первой загрузки появляется «Скачать снова» и `↺`;
+- повторная загрузка запускается без сброса;
+- сброс очищает только `lastDownloadedAt`;
+- после Ctrl+R ссылка для скачивания остаётся, даже если данные подгружаются поздно;
+- файлы юристов не добавляются;
+- существующие функции копирования/платности/ответов/чата работают.
 
-Пользователю не нужно вручную прокручивать историю.
+## Автотесты
 
-## What is copied
-
-Только сообщения диалога из `.dialog__items-inner .dialog-message`.
-
-Role:
-
-- `.dialog-message--align-right` -> `ЮРИСТ`;
-- остальные message bubbles -> `КЛИЕНТ`.
-
-Для каждого сообщения сохраняются:
-
-- порядковый номер;
-- роль;
-- время, если доступно;
-- текст;
-- вложения и их Pravoved upload URL.
-
-Служебные notice/status blocks вне `.dialog-message` не копируются.
-
-## Output
-
-```
-=== PRAVOVED CHAT ===
-
-URL:
-...
-
-CHAT ID:
-...
-
-Количество сообщений:
-...
-
-ПЕРЕПИСКА:
---- Сообщение 1 · КЛИЕНТ ---
-...
-
---- Сообщение 2 · ЮРИСТ ---
-...
-
-=== END CHAT ===
-```
-
-## Safety
-
-- ничего не отправляется в чат;
-- содержание сообщений не сохраняется в chrome.storage;
-- копирование происходит только по явному нажатию;
-- DOM сообщения не изменяется;
-- после копирования текст находится только в clipboard пользователя.
-
-## Acceptance target
-
-На длинном реальном чате:
-
-- кнопка видна рядом с download-control;
-- ручная прокрутка/выделение не нужны;
-- ранние и последние сообщения присутствуют в copied transcript;
-- входящие сообщения имеют role `КЛИЕНТ`;
-- наши сообщения имеют role `ЮРИСТ`;
-- вложения указаны рядом с соответствующими сообщениями;
-- служебная строка `Собеседник сейчас не в сети...` не попадает в transcript;
-- после операции viewport возвращается примерно на прежнее место.
-
-
-## Live bug: initial 50-message window
-
-Observed in browser:
-- chat contains 66 messages;
-- initial Pravoved render exposes only 50;
-- first F4 loader could still copy only those 50 unless the user manually scrolled to the very top first.
-
-Fix in v0.1.13:
-- no longer relies on a single guessed scroll container;
-- drives all plausible chat/page scroll containers to the top;
-- explicitly exposes the first message bubble with `scrollIntoView({block:"start"})`;
-- waits for an actual history change instead of a fixed 450 ms;
-- treats both message-count growth and change of the first visible message as progress;
-- repeats until four consecutive top exposures produce no older history;
-- restores the user's previous bottom-relative viewport after loading.
-
-Acceptance target:
-- on the known 66-message chat, clicking `Скопировать чат` from the initial 50-message state must automatically progress to 66 and copy all 66 without manual scrolling.
-
-
-## Live file-control bugs fixed in v0.1.16
-
-Observed:
-- `сбросить` cleared chrome.storage but the next refresh reconciled the same historical
-  Chrome downloads and immediately restored the old downloaded count;
-- a single stale/private attachment returning `ATTACHMENT_HTTP_404` aborted the entire ZIP.
-
-Reset fix:
-- chat download state now stores `historyAfter`;
-- reset sets `historyAfter` to the reset timestamp and clears ids;
-- browser download-history reconciliation ignores downloads older than that cutoff;
-- the cutoff persists across page reloads.
-
-ZIP fix:
-- page-context fetch tries the original URL, `?source=dialog`, and canonical upload URL;
-- each file is fetched independently;
-- one 404 no longer aborts the complete ZIP;
-- available files are packed and downloaded;
-- failed attachment IDs remain unmarked, so they stay visible for retry;
-- UI reports partial success, e.g. `ZIP: 18/19; пропущено: 1`.
-
-Acceptance:
-- clicking `сбросить` must reduce downloaded count to zero and expose the current files again;
-- downloading a batch with one 404 must still download a ZIP containing all accessible files.
+`tests/question-files-smoke.mjs` — merge/dedupe, повторная загрузка, сброс,
+клиентские уточнения и исключение вложений юристов.
