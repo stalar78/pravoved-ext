@@ -319,3 +319,10 @@ request with the current session cookies and current Socket.IO sid.
 
 No DOM text mutation, no key simulation and no auto-posting path remain.
 It never clicks Send and stops immediately on real user input/paste/drop or route change.
+
+
+## v0.1-F5 — Question file re-download
+
+The question panel must not lose download access after a previous successful download or a delayed/nonmatching file extraction. `src/storage/question-files.js` keeps a whitelist of client attachment names/Pravoved upload URLs per question, plus a separate `lastDownloadedAt` marker.
+
+Question-file reset clears only the marker, *not* the attachment list or physical downloads. The question panel always allows re-downloading the known files. Chat file state (`src/storage/chat-files.js`) and status buttons are unchanged. Browser acceptance: question `4780060` with client clarification images.
