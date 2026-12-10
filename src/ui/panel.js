@@ -65,7 +65,29 @@
       button { border: 1px solid #b8c2d4; border-radius: 6px; padding: 7px 5px; background: #f8fafc; color: #172033; cursor: pointer; font: inherit; }
       button:hover:not(:disabled) { background: #eef2ff; }
       button.primary { grid-column: 1 / -1; background: #2563eb; border-color: #2563eb; color: #fff; }
-      button.download { grid-column: 1 / -1; }
+      .file-actions {
+        grid-column: 1 / -1;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 34px;
+        gap: 6px;
+      }
+      .file-actions[hidden] { display: none; }
+      .file-actions button.download {
+        grid-column: auto;
+        min-width: 0;
+        background: #f0f6ff;
+        border-color: #a6c2eb;
+        color: #245dc2;
+        font-weight: 600;
+      }
+      .file-actions button.reset-files {
+        padding: 0;
+        font-size: 19px;
+        line-height: 1;
+        color: #60718a;
+        background: #fff;
+      }
+      .file-actions button.reset-files[hidden] { display: none; }
       button[hidden] { display: none; }
       button:disabled { cursor: not-allowed; opacity: .55; }
       .message { min-height: 18px; padding: 0 12px 8px; color: #2563eb; }
@@ -97,7 +119,12 @@
         <div class="case-status" data-role="case-status">статус: не установлен</div>
         <div class="actions">
           <button class="primary" data-action="copy">Скопировать для ChatGPT</button>
-          <button class="download" data-action="download" hidden>Скачать вложения</button>
+          <div class="file-actions" data-role="file-actions" hidden>
+            <button class="download" data-action="download">Скачать файлы клиента</button>
+            <button class="reset-files" data-action="reset-files" type="button" hidden
+              title="Сбросить отметку о скачивании; файлы останутся доступными"
+              aria-label="Сбросить отметку о скачивании">↺</button>
+          </div>
           <button data-action="SKIP">SKIP</button>
           <button data-action="ANSWER">ANSWER</button>
           <button data-action="LEAD">LEAD</button>
@@ -117,7 +144,9 @@
     const message = shadow.querySelector('[data-role="message"]');
     const diagnostics = shadow.querySelector('[data-role="diagnostics"]');
     const copyButton = shadow.querySelector('[data-action="copy"]');
+    const fileActions = shadow.querySelector('[data-role="file-actions"]');
     const downloadButton = shadow.querySelector('[data-action="download"]');
+    const resetFilesButton = shadow.querySelector('[data-action="reset-files"]');
     const statusButtons = [
       shadow.querySelector('[data-action="SKIP"]'),
       shadow.querySelector('[data-action="ANSWER"]'),
@@ -158,12 +187,54 @@
       });
     }
 
-    if (attachments.length > 0) {
-      downloadButton.hidden = false;
+    let alreadyDownloaded = Boolean(config.fileDownloadedAt);
+
+    function updateFileActions() {
+      if (attachments.length === 0) {
+        fileActions.hidden = true;
+        return;
+      }
+
+      fileActions.hidden = false;
       downloadButton.textContent = attachments.length === 1
-        ? "Скачать файл клиента"
-        : `Скачать файлы клиента ZIP (${attachments.length})`;
+        ? alreadyDownloaded
+          ? "Скачать файл снова"
+          : "Скачать файл клиента"
+        : alreadyDownloaded
+          ? `Скачать снова ZIP (${attachments.length})`
+          : `Скачать ZIP (${attachments.length})`;
+
+      downloadButton.title = alreadyDownloaded
+        ? "Повторно скачать все найденные файлы клиента"
+        : "Скачать все найденные файлы клиента";
+      resetFilesButton.hidden = !alreadyDownloaded;
     }
+
+    updateFileActions();
+
+    resetFilesButton.addEventListener("click", async () => {
+      if (typeof config.onResetFiles !== "function") {
+        return;
+      }
+
+      resetFilesButton.disabled = true;
+
+      try {
+        const result = await config.onResetFiles();
+
+        if (result && result.ok) {
+          alreadyDownloaded = false;
+          updateFileActions();
+          message.textContent = "Отметка о скачивании сброшена";
+        } else {
+          message.textContent = `Не удалось сбросить отметку${result && result.reason ? `: ${result.reason}` : ""}`;
+        }
+      } catch (error) {
+        message.textContent = `Не удалось сбросить отметку${error && error.message ? `: ${error.message}` : ""}`;
+      } finally {
+        resetFilesButton.disabled = false;
+      }
+    });
 
     copyButton.addEventListener("click", async () => {
       const text = config.formatter(caseData);
@@ -198,9 +269,12 @@
           : Math.max(0, requested - started);
 
         if (result && result.ok && mode === "zip") {
-          message.textContent = result.filename
-            ? `ZIP готов: ${result.filename}`
-            : "ZIP готов";
+          const packed = Number(result.packed) || attachments.length;
+          message.textContent = packed < attachments.length
+            ? `ZIP готов: ${packed}/${attachments.length} файлов`
+            : result.filename
+              ? `ZIP готов: ${result.filename}`
+              : "ZIP готов";
         } else if (result && result.ok && mode === "single") {
           const folder = result.folder ? result.folder : null;
           message.textContent = folder
@@ -211,6 +285,11 @@
         } else {
           const reason = result && result.reason ? `: ${result.reason}` : "";
           message.textContent = `Не удалось запустить скачивание${reason}`;
+        }
+
+        if (result && result.ok) {
+          alreadyDownloaded = true;
+          updateFileActions();
         }
       } catch (error) {
         const reason = error && error.message ? `: ${error.message}` : "";
