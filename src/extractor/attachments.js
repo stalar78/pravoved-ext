@@ -69,7 +69,7 @@
     }
   }
 
-  function extractAttachments(documentObject) {
+  function extractAttachments(documentObject, options) {
     const rootNode = documentObject && documentObject.querySelector
       ? (
         documentObject.querySelector('main [class^="Question_root__"]')
@@ -84,7 +84,13 @@
       };
     }
 
-    const anchors = [...rootNode.querySelectorAll("a[href]")];
+    const allAnchors = [...rootNode.querySelectorAll("a[href]")];
+    const firstLawyerIndex = allAnchors.findIndex((anchor) => (
+      /\/lawyer\/\d+\/?/.test(anchor.getAttribute("href") || "")
+    ));
+    const anchors = options && options.questionHeaderOnly && firstLawyerIndex >= 0
+      ? allAnchors.slice(0, firstLawyerIndex)
+      : allAnchors;
     const attachments = [];
     const seen = new Set();
 
@@ -143,4 +149,7 @@
   }
 
   extractor.extractAttachments = extractAttachments;
+  extractor.extractQuestionHeaderAttachments = (documentObject) => (
+    extractAttachments(documentObject, { questionHeaderOnly: true })
+  );
 })(globalThis);
