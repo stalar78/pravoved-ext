@@ -3,6 +3,8 @@
   const extractor = root.extractor;
 
   let mountedQuestionId = null;
+  let mountedFileSignature = null;
+  let initializing = false;
   let lifecycleStarted = false;
 
   function mergeAttachments(primary, fallback) {
@@ -145,7 +147,9 @@
     const metadata = extractor.extractMetadata(locationObject);
     const question = extractor.extractQuestion(documentObject);
     const answers = extractor.extractAnswers(documentObject);
-    const attachments = extractor.extractAttachments(documentObject);
+    const attachments = extractor.extractQuestionHeaderAttachments
+      ? extractor.extractQuestionHeaderAttachments(documentObject)
+      : extractor.extractAttachments(documentObject);
     const urlQuestionId = extractor.extractQuestionIdFromLocation
       ? extractor.extractQuestionIdFromLocation(locationObject)
       : null;
@@ -162,6 +166,7 @@
         answersCount: metadata.answersCount,
         answers: answers.answers,
         attachments: attachments.attachments,
+        clientAttachments: attachments.attachments,
         status: null
       },
       diagnostics: [
@@ -181,17 +186,17 @@
     if (extractor.extractNextDataCase) {
       const structured = extractor.extractNextDataCase(documentObject, locationObject);
       if (structured.matched && structured.caseData) {
-        const domAttachments = extractor.extractAttachments(documentObject);
+        const domAttachments = extractor.extractQuestionHeaderAttachments
+          ? extractor.extractQuestionHeaderAttachments(documentObject)
+          : extractor.extractAttachments(documentObject);
         structured.caseData.attachments = mergeAttachments(
           structured.caseData.attachments,
           domAttachments.attachments
         );
-
-        if (!Array.isArray(structured.caseData.clientAttachments)) {
-          structured.caseData.clientAttachments = [
-            ...structured.caseData.attachments
-          ];
-        }
+        structured.caseData.clientAttachments = mergeAttachments(
+          structured.caseData.clientAttachments,
+          domAttachments.attachments
+        );
 
         return {
           caseData: structured.caseData,
@@ -217,45 +222,99 @@
     return extractFallbackCase(documentObject, locationObject);
   }
 
+  function currentQuestionFileSignature() {
+    const parsed = extractor.extractQuestionHeaderAttachments
+      ? extractor.extractQuestionHeaderAttachments(document)
+      : extractor.extractAttachments(document);
+
+    return (parsed.attachments || [])
+      .map((item) => item.url || item.name || "")
+      .sort()
+      .join("|");
+  }
+
   async function initializeForCurrentQuestion() {
-    const currentQuestionId = extractor.extractQuestionIdFromLocation
-      ? extractor.extractQuestionIdFromLocation(global.location)
-      : null;
+    if (initializing) {
+      return;
+    }
 
-    if (!currentQuestionId) {
-      mountedQuestionId = null;
-      const existing = document.getElementById("pravoved-ext-panel");
-      if (existing) {
-        existing.remove();
+    initializing = true;
+
+    try {
+      const currentQuestionId = extractor.extractQuestionIdFromLocation
+        ? extractor.extractQuestionIdFromLocation(global.location)
+        : null;
+
+      if (!currentQuestionId) {
+        mountedQuestionId = null;
+        mountedFileSignature = null;
+        const existing = document.getElementById("pravoved-ext-panel");
+
+        if (existing) {
+          existing.remove();
+        }
+
+        return;
       }
-      return;
+
+      const extracted = extractCase(document, global.location);
+      const questionId = extracted.caseData.id || currentQuestionId;
+      const savedStatus = await root.storage.getStatus(questionId);
+      const parsedAttachments = downloadableClientAttachments(extracted.caseData);
+      const fileState = root.questionFiles
+        ? await root.questionFiles.remember(questionId, parsedAttachments)
+        : { attachments: parsedAttachments, lastDownloadedAt: null };
+
+      const latestQuestionId = extractor.extractQuestionIdFromLocation(global.location);
+
+      if (latestQuestionId !== currentQuestionId) {
+        return;
+      }
+
+      extracted.caseData.status = savedStatus ? savedStatus.status : null;
+      extracted.caseData.clientAttachments = Array.isArray(fileState.attachments)
+        ? fileState.attachments
+        : parsedAttachments;
+
+      extracted.diagnostics.push({
+        field: "clientAttachments.cache",
+        status: fileState.ok === false ? "ERROR" : "OK",
+        reason: `Found ${parsedAttachments.length}; available ${extracted.caseData.clientAttachments.length}`
+      });
+
+      root.ui.mount({
+        caseData: extracted.caseData,
+        diagnostics: extracted.diagnostics,
+        formatter: root.formatter.formatForChatGpt,
+        onStatus: (status) => root.storage.setStatus(questionId, status),
+        fileDownloadedAt: fileState.lastDownloadedAt,
+        onDownload: async () => {
+          const result = await requestAttachmentDownload(extracted.caseData, document);
+
+          if (result && result.ok && root.questionFiles) {
+            const downloaded = await root.questionFiles.markDownloaded(questionId);
+            if (!downloaded.ok) {
+              console.warn("Pravoved question download marker not saved", downloaded.reason);
+            }
+          }
+
+          return result;
+        },
+        onResetFiles: () => root.questionFiles
+          ? root.questionFiles.resetDownloaded(questionId)
+          : Promise.resolve({ ok: false, reason: "QUESTION_FILE_STORAGE_UNAVAILABLE" }),
+        document
+      });
+
+      const structuredDataIsStale = extracted.diagnostics.some((item) => (
+        item && item.field === "NEXT_DATA_STALE" && item.status === "TRUE"
+      ));
+
+      mountedQuestionId = structuredDataIsStale ? null : currentQuestionId;
+      mountedFileSignature = currentQuestionFileSignature();
+    } finally {
+      initializing = false;
     }
-
-    const targetQuestionId = currentQuestionId;
-    const extracted = extractCase(document, global.location);
-    const savedStatus = await root.storage.getStatus(extracted.caseData.id);
-
-    const latestQuestionId = extractor.extractQuestionIdFromLocation(global.location);
-    if (latestQuestionId !== targetQuestionId) {
-      return;
-    }
-
-    extracted.caseData.status = savedStatus ? savedStatus.status : null;
-
-    root.ui.mount({
-      caseData: extracted.caseData,
-      diagnostics: extracted.diagnostics,
-      formatter: root.formatter.formatForChatGpt,
-      onStatus: (status) => root.storage.setStatus(extracted.caseData.id, status),
-      onDownload: () => requestAttachmentDownload(extracted.caseData, document),
-      document
-    });
-
-    const structuredDataIsStale = extracted.diagnostics.some((item) => (
-      item && item.field === "NEXT_DATA_STALE" && item.status === "TRUE"
-    ));
-
-    mountedQuestionId = structuredDataIsStale ? null : targetQuestionId;
   }
 
   function startLifecycleWatch() {
@@ -268,7 +327,18 @@
     setInterval(() => {
       const currentQuestionId = extractor.extractQuestionIdFromLocation(global.location);
 
-      if (currentQuestionId !== mountedQuestionId) {
+      if (initializing) {
+        return;
+      }
+
+      const signature = currentQuestionId
+        ? currentQuestionFileSignature()
+        : null;
+
+      if (
+        currentQuestionId !== mountedQuestionId
+        || signature !== mountedFileSignature
+      ) {
         initializeForCurrentQuestion().catch((error) => {
           console.error("Pravoved extension reinitialization failed", error);
         });
