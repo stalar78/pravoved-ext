@@ -622,6 +622,84 @@
     return unique;
   }
 
+  function normalizeQuestionClarificationAttachments(question, diagnostics, locationObject) {
+    const questionUser = question && question.user && typeof question.user === "object"
+      ? question.user
+      : null;
+    const containers = [
+      ["clarification", question && question.clarification],
+      ["clarifications", question && question.clarifications],
+      ["clientClarifications", question && question.clientClarifications],
+      ["additions", question && question.additions],
+      ["updates", question && question.updates],
+      ["followUps", question && question.followUps],
+      ["followups", question && question.followups]
+    ];
+
+    const discovered = [];
+
+    containers.forEach(([name, container]) => {
+      if (!container || typeof container !== "object") {
+        return;
+      }
+
+      const directFiles = Boolean(
+        container.files || container.attachments || container.documents
+        || container.file || container.attachment
+      );
+      const items = directFiles
+        ? [container]
+        : extractContainerItems(container);
+
+      items.forEach((item) => {
+        if (!item || typeof item !== "object") {
+          return;
+        }
+
+        const nested = item.comment && typeof item.comment === "object"
+          ? item.comment
+          : item.message && typeof item.message === "object"
+            ? item.message
+            : item;
+        const user = nested.user || nested.author || item.user || item.author || null;
+
+        if (user && !isClientTurn(item, user, questionUser)) {
+          return;
+        }
+
+        const roles = [
+          item.role,
+          item.userRole,
+          nested.role,
+          nested.userRole
+        ].map(normalizeRoleToken);
+
+        if (roles.some((role) => (
+          role === "lawyer" || role === "expert" || role === "specialist"
+        ))) {
+          return;
+        }
+
+        discovered.push(...normalizeTurnAttachments(
+          item,
+          nested,
+          diagnostics,
+          `question.${name}.attachments`,
+          locationObject
+        ));
+      });
+    });
+
+    const unique = mergeUniqueAttachments(discovered);
+    diagnostics.push(diag(
+      "question.clientClarificationAttachments",
+      "OK",
+      `Client clarification attachments: ${unique.length}`
+    ));
+
+    return unique;
+  }
+
   function normalizeAnswers(question, diagnostics, locationObject) {
     const answersContainer = question && question.answers && typeof question.answers === "object"
       ? question.answers
@@ -733,6 +811,11 @@
 
     const normalizedAnswers = normalizeAnswers(question, diagnostics, locationObject);
     const attachments = normalizeFiles(question.files, diagnostics, "attachments", locationObject);
+    const clientClarificationAttachments = normalizeQuestionClarificationAttachments(
+      question,
+      diagnostics,
+      locationObject
+    );
     const clientThreadAttachments = normalizedAnswers.answers.flatMap((answer) => (
       (Array.isArray(answer.followUps) ? answer.followUps : [])
         .filter((followUp) => followUp && followUp.role === "CLIENT")
@@ -740,13 +823,14 @@
     ));
     const clientAttachments = mergeUniqueAttachments(
       attachments,
+      clientClarificationAttachments,
       clientThreadAttachments
     );
 
     diagnostics.push(diag(
       "clientAttachments",
       "OK",
-      `Question: ${attachments.length}; client follow-ups: ${clientThreadAttachments.length}; total unique: ${clientAttachments.length}`
+      `Question: ${attachments.length}; clarifications: ${clientClarificationAttachments.length}; client answer follow-ups: ${clientThreadAttachments.length}; total unique: ${clientAttachments.length}`
     ));
     const publishedAt = unixSecondsToIso(question.datePublish)
       || unixSecondsToIso(question.dateCreate);
